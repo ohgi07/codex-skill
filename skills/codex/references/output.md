@@ -42,7 +42,7 @@ exit code alone cannot say who failed, because Codex's own exit code is passed t
 | `error=` | exit | what happened | what to do |
 |---|---|---|---|
 | `args` | 1 | bad arguments, missing `-C` directory, unknown session in `status` | fix the call; nothing ran |
-| `codex_missing` | 2 | `codex` not on PATH | tell the user (`npm i -g @openai/codex`) |
+| `codex_missing` | 2 | `codex` not on PATH | check the caller's PATH and get explicit user approval before installing the CLI |
 | `usage_guard` | 3 | last recorded usage ≥ `CODEX_RUN_USAGE_LIMIT` | SKILL.md rule 11; nothing ran |
 | `codex_exit codex_rc=N` | N | Codex itself failed | read the stderr tail and `--- partial output ---`; in write modes check the tree — nothing was rolled back |
 | `session_mismatch requested=A started=B` | 1 | `resume A` started a new thread B without the earlier context | the answer is not printed; in write modes the change report still shows what B changed and `--verify` is skipped. Resume B only if its result is what you wanted, otherwise start over |
@@ -59,3 +59,33 @@ resumed`); the exit code is unchanged.
 
 `status` failures (live read failed, reset not used) exit 1 with their reason on the `resets:` / `reset:` line;
 see `status.md`.
+
+## “Model is not supported” with a ChatGPT account
+
+A `codex_exit` can include “not supported when using Codex with a ChatGPT account” for a mistyped model ID
+(slug), a model unavailable to the account, or an outdated CLI. Check the retained events log for the slug in
+`error` or `turn.failed` and any preceding “Model metadata … not found” item. The metadata warning alone only
+means the CLI used fallback metadata.
+
+1. In the shell that ran the wrapper, run `"${CLAUDE_SKILL_DIR}/scripts/codex-run.sh" status -C "/path/to/project"`.
+   Record the CLI path, version, login and configured model. Compare the rejected slug with the requested `-m` value or, if omitted,
+   the config default. Check exact `slug` entries in `${CODEX_HOME:-$HOME/.codex}/models_cache.json` if present.
+   Even a freshly written cache reflects the installed client's catalog. An absent entry cannot establish
+   account eligibility. A minimal read-only `ask -m <known-working slug>` can confirm that the login works. Take
+   that slug from an earlier successful session (`status <session-id>` shows its `model=`) or from
+   `models_cache.json`; never guess a name.
+2. For an npm installation, compare the installed version with `npm view @openai/codex version` (a read-only
+   registry query). If a newer version exists, show both versions and ask for **explicit user approval** before
+   running `npm install -g @openai/codex@latest`. For another installation method, use its updater only with
+   the same approval. If the user declines, offer the known-working model for this run.
+3. Check the installer's exit code and run wrapper `status` again in the original shell to verify the active
+   path and version. On Windows, exit 0 with an `EPERM` cleanup warning can mean a running process still holds
+   an old temporary executable. Codex processes started before the upgrade keep running the old binary until
+   restarted. Let the user restart them when ready. If the app and terminal disagree, compare the CLI path and
+   version in each.
+4. In a fresh read-only `ask`, retry the exact rejected slug on the same login with a short prompt. If the
+   configured default also failed, repeat without `-m`. Success after the version change strongly indicates
+   the old CLI was the issue for that slug. If the current CLI still rejects it, check the spelling, re-read
+   `models_cache.json` (the retry may have refreshed it), and ask the user to look at the models `/model` offers
+   in an interactive `codex` session (it needs a terminal; the wrapper cannot run it). Report any unresolved
+   availability question and get the user's agreement before substituting a model.

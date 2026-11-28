@@ -18,7 +18,7 @@ Read a reference only when its situation comes up:
 | file | read it when |
 |---|---|
 | `${CLAUDE_SKILL_DIR}/references/consult.md` | the user wants a discussion with Codex over several turns ("의견 주고받아", "debate", "argue it out"), not a single answer |
-| `${CLAUDE_SKILL_DIR}/references/output.md` | you need the exact output layout, a warning or `error=` kind is unclear, or a run failed |
+| `${CLAUDE_SKILL_DIR}/references/output.md` | “model is not supported” or “Model metadata … not found” appears, a run failed, or you need output and warning details |
 | `${CLAUDE_SKILL_DIR}/references/status.md` | running `status`, `status --resets` or `status --use-reset` |
 
 ## Modes

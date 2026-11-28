@@ -224,6 +224,10 @@ line on stderr: `args`, `codex_missing`, `usage_guard`, `codex_exit codex_rc=N`,
 `verify_timeout`. A full JSON envelope was considered and rejected: the consumer
 is an LLM reading text, and assembling JSON in bash adds escaping risk.
 
+Model rejections remain `codex_exit`. The same upstream message can result from an unknown slug, account
+availability or an older CLI. The caller can distinguish these using the retained events, local CLI version
+and a read-only retry as described in `skills/codex/references/output.md`.
+
 ## Usage guard
 
 `delegate`, `resume --mode workspace-write` and any run with `--effort

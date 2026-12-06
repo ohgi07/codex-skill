@@ -7,12 +7,21 @@
 # many processes start, not by CPU; the helpers avoid launching external commands where a builtin will do.
 set -uo pipefail
 
-HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# -P: an inherited Windows-style PWD (C:/..., C:\...) would otherwise leak into PATH, which splits on the colon.
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 RUN="$HERE/../skills/codex/scripts/codex-run.sh"
 WORK_ROOT="$HERE/.work"
 rm -rf "$WORK_ROOT"; mkdir -p "$WORK_ROOT/bin"
 cp "$HERE/fake-codex" "$WORK_ROOT/bin/codex"; chmod +x "$WORK_ROOT/bin/codex"
-export PATH="$WORK_ROOT/bin:$PATH"
+fake_bin="$WORK_ROOT/bin"
+export PATH="$fake_bin:$PATH"
+if [ ! -x "$fake_bin/codex" ] || [ "$(command -v codex)" != "$fake_bin/codex" ]; then
+  echo "Unit tests require the fake codex first on PATH" >&2
+  exit 1
+fi
+# Second line of defence: with an empty CODEX_HOME a real CLI reached by mistake has no login to call the API with.
+SAFE_CODEX_HOME="$WORK_ROOT/empty-codex-home"; mkdir -p "$SAFE_CODEX_HOME"
+export CODEX_HOME="$SAFE_CODEX_HOME"
 export CODEX_RUN_USAGE_LIMIT=off   # the guard reads the real ~/.codex; tests that cover it set a limit and a fixture CODEX_HOME
 
 PASS=0; FAIL=0
@@ -546,7 +555,7 @@ assert_eq "resume --use-reset -> rc 1" "$RC" 1
 assert_contains "resume --use-reset -> message" "$ERR" "only valid for status"
 reset_app
 unset FAKE_APP_LOG
-unset CODEX_HOME
+export CODEX_HOME="$SAFE_CODEX_HOME"
 }
 
 lane_report() {   # change report after write runs
@@ -748,7 +757,7 @@ assert_eq "guard: newer-named session written last -> its 10% reading passes" "$
 rm -rf "$UCH/sessions"
 reset_fake; run_wrapper delegate -C "$REPO" "edit"
 assert_eq "guard: no recorded usage passes" "$RC" 0
-unset CODEX_HOME; export CODEX_RUN_USAGE_LIMIT=off
+export CODEX_HOME="$SAFE_CODEX_HOME"; export CODEX_RUN_USAGE_LIMIT=off
 }
 
 # ---------------------------------------------------------------- run the lanes

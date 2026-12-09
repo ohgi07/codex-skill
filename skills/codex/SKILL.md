@@ -20,12 +20,14 @@ Read a reference only when its situation comes up:
 | `${CLAUDE_SKILL_DIR}/references/consult.md` | the user wants a discussion with Codex over several turns ("의견 주고받아", "debate", "argue it out"), not a single answer |
 | `${CLAUDE_SKILL_DIR}/references/output.md` | you need the exact output layout, a warning or `error=` kind is unclear, or a run failed |
 | `${CLAUDE_SKILL_DIR}/references/status.md` | running `status`, `status --resets` or `status --use-reset` |
+| `${CLAUDE_SKILL_DIR}/references/examples.md` | you want a worked call (design critique, review, challenge, delegate with `--verify`, follow-up) |
 
 ## Modes
 
 | mode | use when | permissions | notes |
 |---|---|---|---|
 | `review` | user wants Codex's built-in code review of a diff | read-only | target: `--uncommitted` (default), `--base BRANCH`, `--commit SHA` (one of them). **No PROMPT and no stdin** — text piped to `review` is dropped without an error; review instructions go through `ask`. |
+| `challenge` | user wants Codex to argue against a change: reasons not to ship, adversarial review | read-only | same targets as `review`; optional short FOCUS argument. The wrapper writes the prompt and prints a verdict plus findings sorted by severity. |
 | `ask` | second opinion, explanation, design critique, free-form review | read-only | Codex can read the repo but cannot write. |
 | `delegate` | user asks Codex to implement / modify something | workspace-write | edits land on disk immediately; approvals go through Codex automatic review. Prints a verification report afterwards (rule 4). |
 | `resume` | follow-up on a previous Codex session | `--mode read-only` (default) or `--mode workspace-write` | `--last`, or the UUID from the `session:` line (nothing else is accepted). |
@@ -85,39 +87,3 @@ session: <id>
 ```
 
 Write runs add `--- git status after Codex ---` and the `--- codex-run verification ---` report. `session:` is printed whenever Codex emitted one, also on failures; `review` and `status` never print it. Full layout, every warning and failure path: `references/output.md`.
-
-## Examples
-
-Second opinion on a design:
-```bash
-"${CLAUDE_SKILL_DIR}/scripts/codex-run.sh" ask -C "/path/to/project" --effort high <<'EOF'
-Goal: assess the risks of moving session storage from Redis to Postgres.
-Read src/session/ and its tests. Sessions expire by TTL and several app instances share the store; both must keep working (decided).
-Do not modify files or install anything; analysis only.
-Answer with risks ranked by severity, each with an ID and file:line evidence; list assumptions and anything you could not verify separately.
-EOF
-```
-
-Built-in review of uncommitted changes:
-```bash
-"${CLAUDE_SKILL_DIR}/scripts/codex-run.sh" review -C "/path/to/project" --uncommitted
-```
-
-Delegate a task that does not touch test infrastructure, with `--verify` (rule 4):
-```bash
-"${CLAUDE_SKILL_DIR}/scripts/codex-run.sh" delegate -C "/path/to/project" --verify "npm test" <<'EOF'
-Add input validation to POST /users in src/routes/users.ts.
-Done when a missing, empty or whitespace-only name returns 400 in the existing error-response shape and valid input behaves as before.
-Add a test next to the existing route tests. Keep the current uncommitted changes; no new dependencies; do not change package.json or test config. Do not commit.
-Run the route tests; if you cannot, report the command and why.
-Final message: files changed, what was done, test results, open problems.
-EOF
-```
-
-Follow-up on that session (read-only):
-```bash
-"${CLAUDE_SKILL_DIR}/scripts/codex-run.sh" resume -C "/path/to/project" <session-id> <<'EOF'
-Since your last turn: nothing changed in the tree; I ran `npm test` and all 42 tests passed.
-Why did you choose a regex over a schema library?
-EOF
-```

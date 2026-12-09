@@ -34,6 +34,32 @@ verify: PASSED  $ npm test
 - **Message hints** are lines of Codex's reply matching "could not / skipped / failed / sandbox / 못했 …". The match is broad ("Fixed the sandbox issue" matches), so read the line before treating it as a problem.
 - `verify:` is `PASSED`, `FAILED (exit N)`, `TIMED OUT after Ns`, `skipped (Codex failed)` or `skipped (session was not resumed)`, followed by the command's last 20 output lines. The file list is taken before the command runs. Without a `timeout` command on PATH it prints a note and runs without a time limit.
 
+## `challenge`
+
+```
+[codex challenge] cwd=<dir> model=<model|default>
+session: <id>
+target: <what was reviewed>
+
+verdict: needs-attention | ship
+summary: <one or two sentences>
+findings (N):                       (or "findings: none")
+1. [high] src/pay.ts:12-18 <title> (confidence 0.8)
+   problem: <what goes wrong, when>
+   fix: <recommendation>
+open questions:
+- <fact Codex could not check>
+```
+
+- The wrapper writes the prompt (stance, the change, the untracked files) and passes `--output-schema
+  schemas/challenge.schema.json`; findings are sorted critical → low.
+- A diff larger than `CODEX_RUN_INLINE_DIFF_BYTES` (default 60000) is not sent; Codex is told the `git` command
+  and given the `--stat` list instead.
+- `nothing to challenge: …` (exit 0): the target has no changes; Codex was not called.
+- `did not match the challenge schema; shown as is` or `node not found`: Codex's answer is printed raw. Read it as
+  an ordinary answer.
+- `session:` works with `resume <id>` for a read-only follow-up on the findings.
+
 ## Failures
 
 Every failure the wrapper recognises prints one `codex-run: error=<kind> …` line on stderr. Go by that line: the

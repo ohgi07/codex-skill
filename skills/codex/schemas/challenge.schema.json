@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "codex-run challenge answer",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["verdict", "summary", "findings", "open_questions"],
+  "properties": {
+    "verdict": { "type": "string", "enum": ["ship", "needs-attention"] },
+    "summary": { "type": "string" },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["severity", "title", "file", "line_start", "line_end", "failure", "recommendation", "confidence"],
+        "properties": {
+          "severity": { "type": "string", "enum": ["critical", "high", "medium", "low"] },
+          "title": { "type": "string" },
+          "file": { "type": "string" },
+          "line_start": { "type": "integer" },
+          "line_end": { "type": "integer" },
+          "failure": { "type": "string" },
+          "recommendation": { "type": "string" },
+          "confidence": { "type": "number" }
+        }
+      }
+    },
+    "open_questions": { "type": "array", "items": { "type": "string" } }
+  }
+}

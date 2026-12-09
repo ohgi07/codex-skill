@@ -2,13 +2,14 @@
 # codex-run.sh — thin, safe wrapper around the OpenAI Codex CLI for Claude Code's /codex skill.
 #
 #   codex-run.sh review   [-C DIR] [-m MODEL] [--effort X] [--uncommitted | --base BRANCH | --commit SHA]
+#   codex-run.sh challenge [-C DIR] [-m MODEL] [--effort X] [--uncommitted | --base BRANCH | --commit SHA] [FOCUS | -]
 #   codex-run.sh ask      [-C DIR] [-m MODEL] [--effort X] [PROMPT | -]
 #   codex-run.sh delegate [-C DIR] [-m MODEL] [--effort X] [--verify CMD] [--ignore-usage] [PROMPT | -]
 #   codex-run.sh resume   [-C DIR] [-m MODEL] [--effort X] (--last | SESSION_ID) [--mode read-only|workspace-write] [--verify CMD] [PROMPT | -]
 #   codex-run.sh status   [-C DIR] [--last | SESSION_ID] [--resets | --use-reset]
 #
 # Sandbox invariants enforced here, not assumed from Codex defaults (verified against Codex 0.154.0):
-#   review/ask            -> -s read-only + approval_policy="never"  (no escalation path out of the sandbox)
+#   review/challenge/ask  -> -s read-only + approval_policy="never"  (no escalation path out of the sandbox)
 #   delegate              -> --approve-for-me  (= sandbox_mode=workspace-write + approval_policy=on-request
 #                            + approvals_reviewer=auto_review; mutually exclusive with -s in 0.154.0)
 #   resume                -> -c sandbox_mode="<--mode>" with the matching policy above; default read-only
@@ -23,6 +24,7 @@ usage() {
   # printf is a bash builtin (unlike cat); --help must work even with no PATH at all.
   printf '%s\n' "Usage:
   codex-run.sh review   [-C DIR] [-m MODEL] [--effort X] [--uncommitted | --base BRANCH | --commit SHA]
+  codex-run.sh challenge [-C DIR] [-m MODEL] [--effort X] [--uncommitted | --base BRANCH | --commit SHA] [FOCUS | -]
   codex-run.sh ask      [-C DIR] [-m MODEL] [--effort X] [PROMPT | -]
   codex-run.sh delegate [-C DIR] [-m MODEL] [--effort X] [--verify CMD] [--ignore-usage] [PROMPT | -]
   codex-run.sh resume   [-C DIR] [-m MODEL] [--effort X] (--last | SESSION_ID) [--mode read-only|workspace-write] [--verify CMD] [PROMPT | -]
@@ -31,6 +33,11 @@ usage() {
 Modes:
   review    Codex's built-in code review of the repo in DIR (read-only). Default target: --uncommitted.
             Takes no PROMPT; for free-form review instructions use \`ask\`.
+  challenge Adversarial review of the same targets (read-only): Codex looks for the strongest reasons the
+            change should not ship and answers in a fixed JSON schema, printed as a verdict, findings sorted
+            by severity (file:lines, problem, fix, confidence) and open questions. FOCUS (argument, or \`-\`
+            for stdin) is optional. Needs a git work tree; a diff up to CODEX_RUN_INLINE_DIFF_BYTES is sent
+            inline, a larger one is left for Codex to read with git. Rendering uses node when available.
   ask       Read-only question about the code in DIR. Codex can read files, not write.
   delegate  Let Codex edit files in DIR (workspace-write; approvals go through Codex automatic review).
   resume    Continue a previous session. Permissions come from --mode (default read-only).
@@ -54,6 +61,7 @@ Web search: on in every mode (codex --search); sandboxed shell commands still ha
 
 Prompt: last positional argument, or \`-\` / omitted to read stdin (heredoc-friendly).
 Env:    CODEX_RUN_KEEP_LOG=1                keeps the raw JSONL event log even on success.
+        CODEX_RUN_INLINE_DIFF_BYTES=N       challenge: largest diff sent inline (default 60000).
         CODEX_RUN_USAGE_LIMIT=N|off         usage guard threshold in percent (default 80).
         CODEX_RUN_VERIFY_TIMEOUT=SECONDS    limit for the --verify command (default 600).
         CODEX_RUN_WINDOWS_SANDBOX=elevated  (Windows only) use Codex's elevated sandbox backend instead of
@@ -105,8 +113,8 @@ parse_args() {
   case "$MODE" in
     -h|--help) usage; exit 0 ;;
     "") usage >&2; exit 1 ;;
-    review|ask|delegate|resume|status) shift ;;
-    *) die "unknown mode: $MODE (expected review|ask|delegate|resume|status)" ;;
+    review|challenge|ask|delegate|resume|status) shift ;;
+    *) die "unknown mode: $MODE (expected review|challenge|ask|delegate|resume|status)" ;;
   esac
 
   DIR="$PWD"; MODEL=""; EFFORT=""
@@ -125,14 +133,14 @@ parse_args() {
       --effort) [ "$MODE" != status ] || die "--effort is not valid for status"
                 { [ $# -ge 2 ] && case "$2" in -*) false;; esac; } || die "--effort needs a value"; EFFORT="$2"; shift 2 ;;
       --uncommitted)
-        [ "$MODE" = review ] || die "--uncommitted is only valid for review"
+        case "$MODE" in review|challenge) ;; *) die "--uncommitted is only valid for review or challenge" ;; esac
         REVIEW_TARGET=(--uncommitted); target_count=$((target_count+1)); shift ;;
       --base)
-        [ "$MODE" = review ] || die "--base is only valid for review"
+        case "$MODE" in review|challenge) ;; *) die "--base is only valid for review or challenge" ;; esac
         { [ $# -ge 2 ] && case "$2" in -*) false;; esac; } || die "--base needs a branch"
         REVIEW_TARGET=(--base "$2"); target_count=$((target_count+1)); shift 2 ;;
       --commit)
-        [ "$MODE" = review ] || die "--commit is only valid for review"
+        case "$MODE" in review|challenge) ;; *) die "--commit is only valid for review or challenge" ;; esac
         { [ $# -ge 2 ] && case "$2" in -*) false;; esac; } || die "--commit needs a sha"
         REVIEW_TARGET=(--commit "$2"); target_count=$((target_count+1)); shift 2 ;;
       --last)
@@ -162,9 +170,14 @@ parse_args() {
   done
 
   case "$MODE" in
-    review)
-      [ "$target_count" -le 1 ] || die "review accepts only one of --uncommitted | --base | --commit"
-      [ "${#pos[@]}" -eq 0 ] || die "review takes no PROMPT; use 'ask' for free-form review instructions"
+    review|challenge)
+      [ "$target_count" -le 1 ] || die "$MODE accepts only one of --uncommitted | --base | --commit"
+      if [ "$MODE" = review ]; then
+        [ "${#pos[@]}" -eq 0 ] || die "review takes no PROMPT; use 'ask' for free-form review instructions"
+      else
+        [ "${#pos[@]}" -le 1 ] || die "unexpected extra argument: ${pos[1]}"
+        PROMPT_ARG="${pos[0]-}"
+      fi
       [ "$target_count" -eq 1 ] || REVIEW_TARGET=(--uncommitted)
       ;;
     ask|delegate)
@@ -233,6 +246,8 @@ build_cmd() {
       CMD=(codex --search exec -s read-only --color never review "${REVIEW_TARGET[@]}" -c 'sandbox_mode="read-only"' "${ro_policy[@]}" "${PLATFORM_ARGS[@]}" "${CFG_ARGS[@]}" "${MODEL_ARGS[@]}") ;;
     ask)
       CMD=(codex --search exec -s read-only "${ro_policy[@]}" "${PLATFORM_ARGS[@]}" --color never --skip-git-repo-check --json -o "$OUT_FILE" "${CFG_ARGS[@]}" "${MODEL_ARGS[@]}" -) ;;
+    challenge)
+      CMD=(codex --search exec -s read-only "${ro_policy[@]}" "${PLATFORM_ARGS[@]}" --color never --skip-git-repo-check --json -o "$OUT_FILE" --output-schema "$SCHEMA_FILE" "${CFG_ARGS[@]}" "${MODEL_ARGS[@]}" -) ;;
     delegate)
       # --approve-for-me already selects the workspace-write sandbox; 0.154.0 rejects it combined with -s.
       CMD=(codex --search exec --approve-for-me "${PLATFORM_ARGS[@]}" --color never --skip-git-repo-check --json -o "$OUT_FILE" "${CFG_ARGS[@]}" "${MODEL_ARGS[@]}" -) ;;
@@ -489,8 +504,10 @@ run_json_mode() {
     fi
   fi
   [ -z "$tid" ] || echo "session: $tid"
+  if [ "$MODE" = challenge ]; then echo "target: $CHALLENGE_LABEL"; fi
   echo
-  if [ -s "$OUT_FILE" ]; then cat "$OUT_FILE"; echo; fi
+  if [ "$MODE" = challenge ]; then render_challenge "$OUT_FILE"
+  elif [ -s "$OUT_FILE" ]; then cat "$OUT_FILE"; echo; fi
 
   if is_write_run && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     echo; echo "--- git status after Codex ---"; git status --short
@@ -512,6 +529,138 @@ run_review() {
   "${CMD[@]}" </dev/null 2>"$ERR_FILE" || rc=$?
   if [ "$rc" -ne 0 ]; then report_failure "$rc"; return "$rc"; fi
   return 0
+}
+
+# ---------------------------------------------------------------- challenge (adversarial review)
+# Same targets as `review`, but Codex gets a stance (find the reasons not to ship), the change itself and a
+# JSON schema for its answer (codex exec --output-schema). The wrapper renders that JSON into a few compact
+# lines, so the caller reads a verdict and findings instead of free prose. Everything Codex needs is in the
+# prompt built here; Claude only adds an optional focus sentence.
+
+# challenge_git SUBCOMMAND ARGS... -> git with the user's color, external diff and path quoting settings
+# neutralised. The prompt shows the plain command (`git diff HEAD`) so Codex can re-run it.
+challenge_git() { git -c core.quotepath=off -c color.ui=never "$1" --no-ext-diff "${@:2}"; }
+
+# build_challenge_prompt -> sets PROMPT, CHALLENGE_LABEL and SCHEMA_FILE; exits 0 without calling Codex
+# when the target has no changes. Uses REVIEW_TARGET and FOCUS; runs in DIR.
+build_challenge_prompt() {
+  git rev-parse --is-inside-work-tree >/dev/null 2>&1 || die "challenge needs a git work tree (got: $DIR)"
+  SCHEMA_FILE="$(cd "$(dirname "${BASH_SOURCE[0]}")/../schemas" 2>/dev/null && pwd)/challenge.schema.json"
+  [ -f "$SCHEMA_FILE" ] || die "schema file missing next to the wrapper: $SCHEMA_FILE"
+  local limit="${CODEX_RUN_INLINE_DIFF_BYTES:-60000}" ref="${REVIEW_TARGET[1]-}" diff stat untracked="" size change
+  case "$limit" in ''|*[!0-9]*) die "CODEX_RUN_INLINE_DIFF_BYTES must be a number (got: $limit)" ;; esac
+  local -a show stat_cmd
+  case "${REVIEW_TARGET[0]}" in
+    --uncommitted)
+      if git rev-parse --verify -q HEAD >/dev/null 2>&1; then show=(diff HEAD); else show=(diff --cached); fi
+      stat_cmd=("${show[@]}" --stat)
+      untracked="$(git -c core.quotepath=off ls-files --others --exclude-standard | head -n 50)"
+      CHALLENGE_LABEL="uncommitted changes (staged and unstaged, plus untracked files)" ;;
+    --base)
+      git rev-parse --verify -q "$ref^{commit}" >/dev/null 2>&1 || die "challenge --base: no such branch or commit: $ref"
+      show=(diff "$ref...HEAD"); stat_cmd=("${show[@]}" --stat)
+      CHALLENGE_LABEL="the changes on HEAD since it branched from $ref" ;;
+    --commit)
+      git rev-parse --verify -q "$ref^{commit}" >/dev/null 2>&1 || die "challenge --commit: no such commit: $ref"
+      show=(show "$ref"); stat_cmd=(show --stat --format= "$ref")
+      CHALLENGE_LABEL="commit $ref" ;;
+  esac
+  diff="$(challenge_git "${show[@]}")"
+  if [ "${REVIEW_TARGET[0]}" = --commit ]; then change="$(challenge_git show --format= "$ref")"; else change="$diff"; fi
+  if [ -z "$change" ] && [ -z "$untracked" ]; then
+    print_header
+    echo "nothing to challenge: $CHALLENGE_LABEL has no changes; Codex was not called."
+    exit 0
+  fi
+  size="$(LC_ALL=C; printf '%s' "${#diff}")"
+
+  PROMPT="You are reviewing a change in this repository as its toughest critic. Look for the strongest reasons
+it should not ship yet; do not try to confirm that it works.
+
+Target: $CHALLENGE_LABEL
+Focus from the requester: ${FOCUS:-none given}
+
+How to work:
+- Try to break the change. Trace bad or empty input, missing data, failure halfway through, retries,
+  concurrent use, timeouts, and version or schema mismatches through the changed code.
+- Weigh first what is costly or hard to notice: data loss or corruption, security and permission boundaries,
+  irreversible actions, silently wrong results, and error handling or logging that would hide a failure.
+- Question the approach itself where it matters: the assumptions it depends on, and simpler or safer designs it
+  passed over.
+- Read the surrounding code as needed. The sandbox is read-only and has no network; do not try to write files.
+
+What to report:
+- Only material problems you can defend from the code. No style, naming or cleanup remarks.
+- Each finding: file and line range, what goes wrong and under which conditions (failure), its impact, a
+  concrete fix (recommendation), and your confidence from 0 to 1. Say in the text when a point is an inference
+  rather than something you saw in the code.
+- One strong finding beats several weak ones. If nothing material holds up, return no findings and verdict
+  \"ship\"; use \"needs-attention\" when any finding should block shipping.
+- summary: one or two sentences with the ship / no-ship call, not a recap of the change.
+- open_questions: facts you could not check that would change the verdict.
+"
+  if [ "$size" -le "$limit" ]; then
+    PROMPT+="
+The change (\`git ${show[*]}\`):
+<change>
+$diff
+</change>
+"
+  else
+    stat="$(challenge_git "${stat_cmd[@]}" | tail -n 60)"
+    PROMPT+="
+The change is too large to include here ($size bytes). Read it with \`git ${show[*]}\`, file by file if needed.
+Files changed:
+$stat
+"
+  fi
+  if [ -n "$untracked" ]; then
+    PROMPT+="
+New untracked files (part of the change, not in the diff above; read them):
+$untracked
+"
+  fi
+}
+
+have_node() { command -v node >/dev/null 2>&1; }
+
+# render_challenge FILE -> prints Codex's schema answer as compact lines (verdict, summary, findings sorted
+# by severity, open questions). Falls back to the raw text when node is missing or the answer is not the schema.
+render_challenge() {
+  local f="$1"
+  if [ ! -s "$f" ]; then echo "codex-run: warning: Codex's final message is empty"; return 0; fi
+  if ! have_node; then
+    echo "(node not found: Codex's JSON answer is shown as is)"
+    cat "$f"; echo; return 0
+  fi
+  # The script goes on stdin (`node -`): Git Bash rewrites path-like command-line arguments for Windows programs.
+  node - "$f" <<'JS' || { echo "codex-run: warning: Codex's answer did not match the challenge schema; shown as is"; cat "$f"; echo; }
+const fs = require("fs");
+let d;
+try { d = JSON.parse(fs.readFileSync(process.argv[2], "utf8")); } catch (e) { process.exit(2); }
+if (!d || typeof d !== "object" || typeof d.verdict !== "string" || !Array.isArray(d.findings)) process.exit(2);
+const one = (s) => String(s == null ? "" : s).replace(/\s*\n\s*/g, " ").trim();
+const rank = { critical: 0, high: 1, medium: 2, low: 3 };
+const r = (f) => (f && f.severity in rank ? rank[f.severity] : 9);
+const out = ["verdict: " + one(d.verdict)];
+if (d.summary) out.push("summary: " + one(d.summary));
+const fs2 = d.findings.map((f, i) => [f || {}, i]).sort((a, b) => r(a[0]) - r(b[0]) || a[1] - b[1]);
+if (fs2.length === 0) out.push("findings: none");
+else {
+  out.push("findings (" + fs2.length + "):");
+  fs2.forEach(([f], i) => {
+    const s = f.line_start, e = f.line_end;
+    const loc = one(f.file) + (s ? ":" + s + (e && e !== s ? "-" + e : "") : "");
+    const conf = typeof f.confidence === "number" ? " (confidence " + f.confidence + ")" : "";
+    out.push((i + 1) + ". [" + one(f.severity) + "] " + loc + " " + one(f.title) + conf);
+    if (f.failure) out.push("   problem: " + one(f.failure));
+    if (f.recommendation) out.push("   fix: " + one(f.recommendation));
+  });
+}
+const q = Array.isArray(d.open_questions) ? d.open_questions.filter(Boolean) : [];
+if (q.length) { out.push("open questions:"); q.forEach((x) => out.push("- " + one(x))); }
+process.stdout.write(out.join("\n") + "\n");
+JS
 }
 
 # ---------------------------------------------------------------- status (offline; reads $CODEX_HOME)
@@ -918,10 +1067,15 @@ main() {
   command -v codex >/dev/null 2>&1 || { echo "codex-run: 'codex' not found on PATH (npm i -g @openai/codex)" >&2; error_kind codex_missing; exit 2; }
 
   [ -d "$DIR" ] || die "directory not found: $DIR"
-  case "$MODE" in review|status) ;; *) resolve_prompt "$PROMPT_ARG" ;; esac
+  case "$MODE" in
+    review|status) ;;
+    challenge) FOCUS="$PROMPT_ARG"; if [ "$FOCUS" = - ]; then FOCUS="$(cat)"; fi ;;
+    *) resolve_prompt "$PROMPT_ARG" ;;
+  esac
   unset CDPATH
   cd -- "$DIR"
   if [ "$MODE" = status ]; then run_status; return; fi
+  if [ "$MODE" = challenge ]; then build_challenge_prompt; fi
   usage_guard
 
   local tmproot="${TMPDIR:-/tmp}/codex-run"

@@ -760,8 +760,132 @@ assert_eq "guard: no recorded usage passes" "$RC" 0
 export CODEX_HOME="$SAFE_CODEX_HOME"; export CODEX_RUN_USAGE_LIMIT=off
 }
 
+lane_challenge() {   # challenge: adversarial review with a JSON schema answer
+mk_challenge_repo() {   # a.txt committed; b.txt committed then modified; new.txt untracked
+  REPO="$WORK/challenge-repo"; rm -rf "$REPO"; mkdir -p "$REPO"
+  git -C "$REPO" init -q -b main
+  printf 'one\n' > "$REPO/a.txt"; printf 'one\n' > "$REPO/b.txt"
+  "${GIT[@]}" -C "$REPO" add . && "${GIT[@]}" -C "$REPO" commit -q -m init
+  printf 'CHANGED-LINE\n' >> "$REPO/b.txt"
+  printf 'brand new\n' > "$REPO/new.txt"
+}
+CH_JSON='{"verdict":"needs-attention","summary":"Do not ship: the retry loop can double-charge.","findings":[{"severity":"low","title":"Log level","file":"src/log.ts","line_start":3,"line_end":3,"failure":"Noise in logs.","recommendation":"Use debug.","confidence":0.4},{"severity":"high","title":"Retry is not idempotent","file":"src/pay.ts","line_start":12,"line_end":18,"failure":"A timeout after the charge succeeds retries the charge.","recommendation":"Send an idempotency key.","confidence":0.8}],"open_questions":["Does the gateway dedupe by order id?"]}'
+
+# ---------------------------------------------------------------- argument validation (no codex call)
+mk_challenge_repo
+reset_fake; run_wrapper challenge -C "$REPO" --base main --commit HEAD
+assert_eq "challenge two targets -> rc 1" "$RC" 1
+assert_contains "challenge two targets -> message" "$ERR" "only one of"
+
+reset_fake; run_wrapper challenge -C "$REPO" "focus one" "focus two"
+assert_eq "challenge two positionals -> rc 1" "$RC" 1
+
+reset_fake; run_wrapper challenge -C "$REPO" --verify "true"
+assert_eq "challenge --verify -> rc 1" "$RC" 1
+
+mkdir -p "$WORK/not-a-repo"   # .work sits inside this repository: stop git's upward search at WORK
+reset_fake; GIT_CEILING_DIRECTORIES="$WORK" run_wrapper challenge -C "$WORK/not-a-repo"
+assert_eq "challenge outside git -> rc 1" "$RC" 1
+assert_contains "challenge outside git -> message" "$ERR" "git work tree"
+assert_contains "challenge outside git -> error kind" "$ERR" "error=args"
+[ ! -e "$FAKE_CODEX_ARGS" ] && ok "challenge outside git -> codex not invoked" || fail "challenge outside git -> codex not invoked"
+
+reset_fake; run_wrapper challenge -C "$REPO" --base no-such-branch
+assert_eq "challenge unknown base -> rc 1" "$RC" 1
+assert_contains "challenge unknown base -> message" "$ERR" "no-such-branch"
+
+# ---------------------------------------------------------------- nothing to review
+CLEAN="$WORK/challenge-clean"; rm -rf "$CLEAN"; mkdir -p "$CLEAN"
+git -C "$CLEAN" init -q; printf 'x\n' > "$CLEAN/x.txt"
+"${GIT[@]}" -C "$CLEAN" add . && "${GIT[@]}" -C "$CLEAN" commit -q -m init
+reset_fake; run_wrapper challenge -C "$CLEAN"
+assert_eq "challenge clean tree -> rc 0" "$RC" 0
+assert_contains "challenge clean tree -> says so" "$OUT" "nothing to challenge"
+[ ! -e "$FAKE_CODEX_ARGS" ] && ok "challenge clean tree -> codex not invoked" || fail "challenge clean tree -> codex not invoked"
+
+# ---------------------------------------------------------------- uncommitted (default target), inline diff
+mk_challenge_repo
+reset_fake; FAKE_CODEX_MSG="$CH_JSON" run_wrapper challenge -C "$REPO" "check the retry path"
+assert_eq "challenge -> rc 0" "$RC" 0
+assert_contains "challenge -> read-only argv" "$(args_str)" "--search exec -s read-only${RO_POLICY}${PLAT} --color never --skip-git-repo-check --json -o "
+assert_contains "challenge -> output schema passed" "$(args_str)" "--output-schema "
+schema="$(sed -n '/^--output-schema$/{n;p;}' "$FAKE_CODEX_ARGS")"
+assert_contains "challenge -> schema is the shipped file" "$schema" "schemas/challenge.schema.json"
+[ -s "$schema" ] && ok "challenge -> schema file exists" || fail "challenge -> schema file exists" "$schema"
+assert_not_contains "challenge -> no write policy" "$(args_str)" "workspace-write"
+assert_eq "challenge -> prompt via stdin '-'" "$(tail -n 1 "$FAKE_CODEX_ARGS")" "-"
+p="$(<"$FAKE_CODEX_STDIN")"
+assert_contains "challenge prompt -> adversarial stance" "$p" "should not ship"
+assert_contains "challenge prompt -> target label" "$p" "uncommitted changes"
+assert_contains "challenge prompt -> focus text" "$p" "check the retry path"
+assert_contains "challenge prompt -> inline diff" "$p" "+CHANGED-LINE"
+assert_contains "challenge prompt -> untracked file named" "$p" "new.txt"
+assert_contains "challenge -> header" "$OUT" "[codex challenge] cwd="
+assert_contains "challenge -> session line" "$OUT" "session: fake-thread-1"
+assert_contains "challenge -> verdict" "$OUT" "verdict: needs-attention"
+assert_contains "challenge -> summary" "$OUT" "summary: Do not ship: the retry loop can double-charge."
+assert_contains "challenge -> finding with location" "$OUT" "[high] src/pay.ts:12-18 Retry is not idempotent (confidence 0.8)"
+assert_contains "challenge -> problem line" "$OUT" "problem: A timeout after the charge succeeds retries the charge."
+assert_contains "challenge -> fix line" "$OUT" "fix: Send an idempotency key."
+assert_contains "challenge -> open question" "$OUT" "- Does the gateway dedupe by order id?"
+hi="${OUT%%\[high\]*}"; lo="${OUT%%\[low\]*}"
+[ "${#hi}" -lt "${#lo}" ] && ok "challenge -> findings sorted by severity" || fail "challenge -> findings sorted by severity" "$OUT"
+assert_not_contains "challenge -> raw JSON not echoed" "$OUT" '"findings"'
+assert_eq "challenge success -> no log left" "$(log_count)" 0
+
+reset_fake; FAKE_CODEX_MSG="$CH_JSON" run_wrapper challenge -C "$REPO" - <<< "focus from stdin"
+assert_eq "challenge focus '-' -> rc 0" "$RC" 0
+assert_contains "challenge focus '-' -> read from stdin" "$(<"$FAKE_CODEX_STDIN")" "focus from stdin"
+
+reset_fake; FAKE_CODEX_MSG="$CH_JSON" run_wrapper challenge -C "$REPO" </dev/null
+assert_eq "challenge without focus -> rc 0" "$RC" 0
+assert_contains "challenge without focus -> placeholder" "$(<"$FAKE_CODEX_STDIN")" "none given"
+
+# ---------------------------------------------------------------- large diff: Codex collects it itself
+reset_fake; FAKE_CODEX_MSG="$CH_JSON" CODEX_RUN_INLINE_DIFF_BYTES=5 run_wrapper challenge -C "$REPO"
+p="$(<"$FAKE_CODEX_STDIN")"
+assert_contains "challenge large diff -> command to run" "$p" "git diff HEAD"
+assert_not_contains "challenge large diff -> diff not inlined" "$p" "+CHANGED-LINE"
+assert_contains "challenge large diff -> stat included" "$p" "b.txt"
+
+# ---------------------------------------------------------------- --base and --commit targets
+"${GIT[@]}" -C "$REPO" checkout -q -b feature
+"${GIT[@]}" -C "$REPO" add b.txt && "${GIT[@]}" -C "$REPO" commit -q -m "change b"
+reset_fake; FAKE_CODEX_MSG="$CH_JSON" run_wrapper challenge -C "$REPO" --base main
+assert_eq "challenge --base -> rc 0" "$RC" 0
+p="$(<"$FAKE_CODEX_STDIN")"
+assert_contains "challenge --base -> target label" "$p" "since it branched from main"
+assert_contains "challenge --base -> branch diff" "$p" "+CHANGED-LINE"
+sha="$(git -C "$REPO" rev-parse --short HEAD)"
+reset_fake; FAKE_CODEX_MSG="$CH_JSON" run_wrapper challenge -C "$REPO" --commit "$sha"
+assert_eq "challenge --commit -> rc 0" "$RC" 0
+p="$(<"$FAKE_CODEX_STDIN")"
+assert_contains "challenge --commit -> target label" "$p" "commit $sha"
+assert_contains "challenge --commit -> commit diff" "$p" "+CHANGED-LINE"
+
+# ---------------------------------------------------------------- answers that are not the schema
+reset_fake; FAKE_CODEX_MSG='{"verdict":"ship","summary":"Looks safe.","findings":[],"open_questions":[]}' run_wrapper challenge -C "$REPO" --commit "$sha"
+assert_contains "challenge no findings -> verdict" "$OUT" "verdict: ship"
+assert_contains "challenge no findings -> says none" "$OUT" "findings: none"
+
+reset_fake; FAKE_CODEX_MSG='plain prose, not JSON' run_wrapper challenge -C "$REPO" --commit "$sha"
+assert_eq "challenge non-JSON answer -> rc 0" "$RC" 0
+assert_contains "challenge non-JSON answer -> warning" "$OUT" "did not match the challenge schema"
+assert_contains "challenge non-JSON answer -> raw text shown" "$OUT" "plain prose, not JSON"
+
+o="$( ( source "$RUN"; have_node() { return 1; }; printf '%s' "$CH_JSON" > "$WORK/ch.json"; render_challenge "$WORK/ch.json" ) )"
+assert_contains "challenge without node -> raw JSON shown" "$o" '"verdict":"needs-attention"'
+assert_contains "challenge without node -> note" "$o" "node not found"
+
+# ---------------------------------------------------------------- failure
+reset_fake; FAKE_CODEX_RC=7 run_wrapper challenge -C "$REPO" --commit "$sha"
+assert_eq "challenge codex failure -> rc passed through" "$RC" 7
+assert_contains "challenge codex failure -> error kind" "$ERR" "error=codex_exit codex_rc=7"
+assert_contains "challenge codex failure -> session line" "$OUT" "session: fake-thread-1"
+}
+
 # ---------------------------------------------------------------- run the lanes
-LANES=(lane_basic lane_repo lane_status lane_resets lane_report lane_verify lane_guard)
+LANES=(lane_basic lane_repo lane_status lane_resets lane_report lane_verify lane_guard lane_challenge)
 run_lane() {   # NAME : output to .work/NAME.out, "PASS FAIL" to .work/NAME.count
   ( lane_setup "$1"; "$1"; echo "$PASS $FAIL" > "$WORK_ROOT/$1.count" ) > "$WORK_ROOT/$1.out" 2>&1
 }
@@ -787,7 +911,7 @@ assert_eq "SKILL.md frontmatter opens" "$(head -n 1 "$SKILL" 2>/dev/null)" "---"
 assert_contains "SKILL.md name" "$(head -n 5 "$SKILL" 2>/dev/null)" "name: codex"
 assert_contains "SKILL.md calls the wrapper via CLAUDE_SKILL_DIR" "$(cat "$SKILL")" '"${CLAUDE_SKILL_DIR}/scripts/codex-run.sh"'
 assert_not_contains "SKILL.md has no hard-coded install path" "$(cat "$SKILL")" "~/.claude/skills"
-for ref in consult output status; do
+for ref in consult output status examples; do
   [ -s "$HERE/../skills/codex/references/$ref.md" ] && ok "references/$ref.md exists" || fail "references/$ref.md exists"
   assert_contains "SKILL.md points to references/$ref.md via CLAUDE_SKILL_DIR" "$(cat "$SKILL")" "\${CLAUDE_SKILL_DIR}/references/$ref.md"
 done

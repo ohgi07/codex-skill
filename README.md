@@ -13,6 +13,7 @@ separately from its own assessment.
 | mode | what Codex can do | typical request |
 |---|---|---|
 | `review` | read only | "Have Codex review my uncommitted changes" |
+| `challenge` | read only | "Have Codex argue why this branch should not ship" |
 | `ask` | read only | "Ask Codex for a second opinion on this approach" |
 | `delegate` | edit files in the project | "Let Codex implement the validation" |
 | `resume` | read only by default, write on request | "Ask Codex why it chose that" |
@@ -33,6 +34,9 @@ What the wrapper adds on top of `codex exec`:
 - **Failures that say who failed.** Every failure prints a `codex-run: error=<kind>` line (`usage_guard`,
   `codex_exit codex_rc=N`, `session_mismatch`, `verify_failed`, …), and the session id and change report are
   printed on failure paths too.
+- **Adversarial review in a fixed shape.** `challenge` sends Codex the change with a "find the reasons not to
+  ship" stance and a JSON schema, then prints a verdict and findings sorted by severity (file:lines, problem,
+  fix, confidence). Claude only adds an optional focus sentence, so the call stays short on both sides.
 - **Multi-turn discussions.** "Discuss this with Codex" follows a fixed 2–3 round procedure on one session:
   independent review, counterpoints per claim, keep/revise/withdraw, then a summary of agreement and open issues.
 
@@ -43,6 +47,8 @@ only when needed; `DESIGN.md` explains why the wrapper works the way it does.
 
 - Claude Code
 - Codex CLI on `PATH` and logged in (`npm i -g @openai/codex`, then `codex login`)
+- Optional: Node.js, used by `challenge` to print Codex's JSON answer compactly (without it the JSON is shown
+  as is). A Codex CLI installed with npm already brings it.
 - bash 4 or newer, git, and coreutils. On Windows, the Git Bash that Claude Code uses is enough. On macOS the
   system bash (3.2) is too old; install a newer one, e.g. `brew install bash`.
 
@@ -90,7 +96,7 @@ EOF
 ```
 
 Environment variables: `CODEX_RUN_USAGE_LIMIT` (guard threshold in percent, or `off`), `CODEX_RUN_VERIFY_TIMEOUT`
-(seconds, default 600), `CODEX_RUN_KEEP_LOG=1` (keep the raw event log), and on Windows
+(seconds, default 600), `CODEX_RUN_INLINE_DIFF_BYTES` (largest diff `challenge` sends inline, default 60000), `CODEX_RUN_KEEP_LOG=1` (keep the raw event log), and on Windows
 `CODEX_RUN_WINDOWS_SANDBOX=elevated` (use Codex's elevated sandbox backend).
 
 ## Tests

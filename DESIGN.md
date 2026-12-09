@@ -85,6 +85,7 @@ codex-run.sh status   [-C DIR] [--last | SESSION_ID] [--resets | --use-reset]
 |---|---|---|
 | `review` | `codex exec -s read-only --color never review <target> -c sandbox_mode="read-only" RO PLAT` — default target `--uncommitted` | read-only, enforced by the wrapper (not assumed from the reviewer). `-s` lives on `exec` (the `review` subcommand has no `-s`); the `-c sandbox_mode` override is added on `review` as well so the guarantee does not depend on how the parent flag propagates. `-m` and `-c` are also accepted by the `review` subcommand itself (verified via `codex exec review --help`). |
 | `ask` | `codex exec -s read-only RO PLAT --color never --json -o OUT --skip-git-repo-check -` | read-only |
+| `challenge` | `codex exec -s read-only RO PLAT --color never --json -o OUT --output-schema SCHEMA --skip-git-repo-check -` with a prompt the wrapper builds (see "Challenge" below) | read-only, same policy as `ask`; needs a git work tree |
 | `delegate` | `codex exec --approve-for-me PLAT --color never --json -o OUT --skip-git-repo-check -` | workspace-write; approval requests are routed through Codex automatic review, subject to the effective policy/config. **No explicit `-s`**: in 0.154.0 `--approve-for-me` is mutually exclusive with `--sandbox` (verified: `error: the argument '--sandbox <SANDBOX_MODE>' cannot be used with '--approve-for-me'`) and already selects the workspace-write sandbox. |
 | `resume` | `codex exec resume (--last \| ID) POLICY PLAT --json -o OUT --skip-git-repo-check -` | resumes conversation context; execution permissions are resolved from **this** invocation, default `read-only` |
 | `status` | `codex --version`, `codex login status`; otherwise reads `$CODEX_HOME/config.toml` and `$CODEX_HOME/sessions/**/rollout-*-<id>.jsonl` (verified layout, 0.154.0: `session_meta` line 1 with `cwd`/`thread_source`; `turn_context` with effective `model`/`effort`/`sandbox_policy`/`approval_policy`; `token_count` events with `total_token_usage` and `rate_limits`) | no `codex exec`, no API call, no sandbox needed. Header (version, login, config model/effort/reviewer, wrapper policy, rate limits from the newest `token_count`) plus, with `--last` (newest `thread_source: user` session whose cwd is DIR — the auto reviewer's `guardian_review` threads are skipped) or SESSION_ID, that session's model/sandbox/approval and token totals |
@@ -240,6 +241,29 @@ whose `resets_at` is already past is skipped, since that reading is stale.
 --resets` gives live numbers.
 - `review` has no `--json`/`-o`; its stdout is passed through unchanged after
   the header line.
+
+## Challenge
+
+An adversarial review: the same targets as `review`, but Codex is told to look for the strongest reasons the
+change should not ship, and must answer in `skills/codex/schemas/challenge.schema.json` (`--output-schema`,
+verified on Codex 0.172.0): `verdict` (`ship` | `needs-attention`), `summary`, `findings[]` (severity, title,
+file, line range, failure, recommendation, confidence) and `open_questions[]`.
+
+Idea taken from the OpenAI Codex plugin for Claude Code (`/codex:adversarial-review`), rebuilt for this wrapper
+with its own prompt and schema. What differs, and why:
+
+- **The wrapper writes the prompt, not Claude.** Claude passes at most a short FOCUS sentence. SKILL.md gains
+  one table row, and Claude writes no review prompt, so the Claude-side token cost per call goes down.
+- **The change goes in the prompt** when `git diff` (or `git show`) is at most `CODEX_RUN_INLINE_DIFF_BYTES`
+  (default 60000); a larger one is replaced by the `--stat` list and the command to run. Untracked files are
+  listed (up to 50) for Codex to read. A target with no changes prints `nothing to challenge` and exits 0
+  without calling Codex. The git calls use `--no-ext-diff`, `color.ui=never` and `core.quotepath=off`.
+- **Compact rendering.** The JSON answer is printed as a verdict, findings sorted critical → low and open
+  questions, by a short node script fed on stdin (Git Bash rewrites path-like arguments for Windows programs).
+  No reasoning summary is printed. Without node, or when the answer is not the schema, the raw text is shown
+  with a warning; exit status stays Codex's.
+- **Not taken:** the background job registry, the stop-time review gate and the rescue subagent. Each adds
+  Claude turns or context per use.
 
 ## Raw JSONL log
 

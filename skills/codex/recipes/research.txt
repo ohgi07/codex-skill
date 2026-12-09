@@ -1,0 +1,15 @@
+<output_contract>
+Answer with:
+1. observed facts, each with its source
+2. your recommendation
+3. trade-offs
+4. open questions
+</output_contract>
+
+<research_mode>
+Keep observed facts, inferences and open questions apart. Go broad first, then deeper only where the evidence would change the recommendation.
+</research_mode>
+
+<citations>
+Back important claims with the file paths or URLs you inspected. Prefer primary sources.
+</citations>

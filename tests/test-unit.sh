@@ -884,8 +884,97 @@ assert_contains "challenge codex failure -> error kind" "$ERR" "error=codex_exit
 assert_contains "challenge codex failure -> session line" "$OUT" "session: fake-thread-1"
 }
 
+lane_recipe() {   # --recipe: prompt wrapping and mode checks
+mk_repo
+# ---------------------------------------------------------------- validation (no codex call)
+reset_fake; run_wrapper ask -C "$REPO" --recipe bogus "q"
+assert_eq "recipe unknown -> rc 1" "$RC" 1
+assert_contains "recipe unknown -> message" "$ERR" "unknown recipe: bogus"
+assert_contains "recipe unknown -> error kind" "$ERR" "error=args"
+[ ! -e "$FAKE_CODEX_ARGS" ] && ok "recipe unknown -> codex not invoked" || fail "recipe unknown -> codex not invoked"
+
+reset_fake; run_wrapper ask -C "$REPO" --recipe
+assert_eq "recipe without name -> rc 1" "$RC" 1
+assert_contains "recipe without name -> message" "$ERR" "--recipe needs a name"
+
+reset_fake; run_wrapper review -C "$REPO" --recipe review
+assert_eq "recipe on review -> rc 1" "$RC" 1
+assert_contains "recipe on review -> message" "$ERR" "only valid for ask, delegate or resume"
+
+reset_fake; run_wrapper challenge -C "$REPO" --recipe review
+assert_eq "recipe on challenge -> rc 1" "$RC" 1
+
+reset_fake; run_wrapper status --recipe review
+assert_eq "recipe on status -> rc 1" "$RC" 1
+
+reset_fake; run_wrapper ask -C "$REPO" --recipe fix "q"
+assert_eq "recipe fix on ask -> rc 1" "$RC" 1
+assert_contains "recipe fix on ask -> message" "$ERR" "needs a write run"
+
+reset_fake; run_wrapper resume -C "$REPO" --last --recipe fix "q"
+assert_eq "recipe fix on read-only resume -> rc 1" "$RC" 1
+
+reset_fake; run_wrapper delegate -C "$REPO" --recipe review "q"
+assert_eq "recipe review on delegate -> rc 1" "$RC" 1
+assert_contains "recipe review on delegate -> message" "$ERR" "read-only runs"
+
+reset_fake; run_wrapper resume -C "$REPO" --last --mode workspace-write --recipe diagnose "q"
+assert_eq "recipe diagnose on write resume -> rc 1" "$RC" 1
+
+# ---------------------------------------------------------------- read-only recipes
+for r in review diagnose research; do
+  reset_fake; run_wrapper ask -C "$REPO" --recipe "$r" <<'EOP'
+Check the parser in src/p.ts.
+
+EOP
+  assert_eq "ask --recipe $r -> rc 0" "$RC" 0
+  p="$(<"$FAKE_CODEX_STDIN")"
+  assert_eq "ask --recipe $r -> task block first" "$(head -n 3 <<< "$p")" $'<task>\nCheck the parser in src/p.ts.\n</task>'
+  assert_contains "ask --recipe $r -> recipe blocks" "$p" "$(head -n 1 "$HERE/../skills/codex/recipes/$r.txt")"
+  assert_contains "ask --recipe $r -> sandbox notes" "$p" "<sandbox>"
+  assert_not_contains "ask --recipe $r -> no commit rule" "$p" "Do not commit."
+  assert_contains "ask --recipe $r -> header" "$OUT" "model=default recipe=$r"
+  assert_contains "ask --recipe $r -> read-only argv" "$(args_str)" "--search exec -s read-only${RO_POLICY}"
+done
+reset_fake; run_wrapper ask -C "$REPO" --recipe review "q"
+p="$(<"$FAKE_CODEX_STDIN")"
+assert_contains "recipe review -> findings by severity" "$p" "ordered by severity"
+assert_contains "recipe review -> second-order checks" "$p" "<dig_deeper>"
+
+reset_fake; run_wrapper resume -C "$REPO" --last --recipe research "compare the options"
+assert_eq "resume --recipe research -> rc 0" "$RC" 0
+p="$(<"$FAKE_CODEX_STDIN")"
+assert_contains "resume --recipe research -> task block" "$p" $'<task>\ncompare the options\n</task>'
+assert_contains "resume --recipe research -> sandbox notes" "$p" "<sandbox>"
+
+# ---------------------------------------------------------------- write recipe
+reset_fake; run_wrapper delegate -C "$REPO" --recipe fix "fix the off-by-one in a.txt"
+assert_eq "delegate --recipe fix -> rc 0" "$RC" 0
+p="$(<"$FAKE_CODEX_STDIN")"
+assert_contains "delegate --recipe fix -> task block" "$p" $'<task>\nfix the off-by-one in a.txt\n</task>'
+assert_contains "delegate --recipe fix -> scope block" "$p" "<scope>"
+assert_contains "delegate --recipe fix -> no commit" "$p" "Do not commit."
+assert_not_contains "delegate --recipe fix -> no sandbox notes" "$p" "<sandbox>"
+assert_contains "delegate --recipe fix -> header" "$OUT" "recipe=fix"
+assert_contains "delegate --recipe fix -> report still printed" "$OUT" "--- codex-run verification ---"
+
+reset_fake; run_wrapper resume -C "$REPO" --last --mode workspace-write --recipe fix "go on"
+assert_eq "write resume --recipe fix -> rc 0" "$RC" 0
+assert_contains "write resume --recipe fix -> no commit" "$(<"$FAKE_CODEX_STDIN")" "Do not commit."
+
+# ---------------------------------------------------------------- no recipe: prompt passed unchanged
+reset_fake; run_wrapper ask -C "$REPO" "plain question"
+assert_eq "no recipe -> prompt unchanged" "$(<"$FAKE_CODEX_STDIN")" "plain question"
+assert_not_contains "no recipe -> header unchanged" "$OUT" "recipe="
+
+# ---------------------------------------------------------------- relative wrapper path (main cds to DIR)
+reset_fake; (cd "$HERE/.." && bash skills/codex/scripts/codex-run.sh ask -C "$REPO" --recipe diagnose "q" >"$WORK/out" 2>"$WORK/err"); RC=$?
+assert_eq "relative wrapper path -> rc 0" "$RC" 0
+assert_contains "relative wrapper path -> recipe found" "$(<"$FAKE_CODEX_STDIN")" "<output_contract>"
+}
+
 # ---------------------------------------------------------------- run the lanes
-LANES=(lane_basic lane_repo lane_status lane_resets lane_report lane_verify lane_guard lane_challenge)
+LANES=(lane_basic lane_repo lane_status lane_resets lane_report lane_verify lane_guard lane_challenge lane_recipe)
 run_lane() {   # NAME : output to .work/NAME.out, "PASS FAIL" to .work/NAME.count
   ( lane_setup "$1"; "$1"; echo "$PASS $FAIL" > "$WORK_ROOT/$1.count" ) > "$WORK_ROOT/$1.out" 2>&1
 }
@@ -911,7 +1000,7 @@ assert_eq "SKILL.md frontmatter opens" "$(head -n 1 "$SKILL" 2>/dev/null)" "---"
 assert_contains "SKILL.md name" "$(head -n 5 "$SKILL" 2>/dev/null)" "name: codex"
 assert_contains "SKILL.md calls the wrapper via CLAUDE_SKILL_DIR" "$(cat "$SKILL")" '"${CLAUDE_SKILL_DIR}/scripts/codex-run.sh"'
 assert_not_contains "SKILL.md has no hard-coded install path" "$(cat "$SKILL")" "~/.claude/skills"
-for ref in consult output status examples; do
+for ref in consult output status examples prompting; do
   [ -s "$HERE/../skills/codex/references/$ref.md" ] && ok "references/$ref.md exists" || fail "references/$ref.md exists"
   assert_contains "SKILL.md points to references/$ref.md via CLAUDE_SKILL_DIR" "$(cat "$SKILL")" "\${CLAUDE_SKILL_DIR}/references/$ref.md"
 done

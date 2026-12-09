@@ -3,7 +3,7 @@
 ## Layout
 
 ```
-[codex <mode>] cwd=<dir> model=<model|default>
+[codex <mode>] cwd=<dir> model=<model|default>[ recipe=<name>]
 session: <id>
 
 <Codex's final message>

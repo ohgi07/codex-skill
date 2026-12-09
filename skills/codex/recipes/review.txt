@@ -1,0 +1,17 @@
+<output_contract>
+List findings ordered by severity, most serious first. For each: an ID (F1, F2, ...), file:line evidence, the failure it causes, and a fix.
+Then list assumptions and points you could not verify, separately.
+If you find nothing material, say so plainly instead of padding the list.
+</output_contract>
+
+<grounding>
+Ground every claim in the repository or in your tool output. Mark inferences as inferences.
+</grounding>
+
+<dig_deeper>
+After the first plausible issue, keep looking: empty or missing input, retries, stale state, concurrency, error and rollback paths.
+</dig_deeper>
+
+<verification>
+Before answering, drop findings that are not material and actionable, and check each file:line you cite.
+</verification>

@@ -30,7 +30,10 @@ codex-skill/                          # the repo is a Claude Code plugin marketp
 ├── .claude-plugin/marketplace.json   # marketplace "codex-skill" listing one plugin, source "./"
 ├── .claude-plugin/plugin.json        # plugin "codex"; skills live under ./skills/
 ├── skills/codex/SKILL.md             # when/how Claude uses it (core rules; loaded on every trigger)
-├── skills/codex/references/          # read on demand: consult.md (multi-turn discussion), output.md, status.md
+├── skills/codex/references/          # read on demand: consult.md (multi-turn discussion), output.md, status.md,
+│                                     #   prompting.md (no recipe), examples.md
+├── skills/codex/recipes/             # --recipe text appended to the prompt (NAME.txt, _read-only.txt)
+├── skills/codex/schemas/             # challenge.schema.json (--output-schema)
 ├── skills/codex/scripts/codex-run.sh # the wrapper (bash, Git Bash compatible)
 ├── DESIGN.md                         # this spec
 ├── tests/fake-codex                  # test double for the `codex` CLI, used by test-unit.sh
@@ -49,9 +52,9 @@ Code fills in with the skill's folder when the skill loads.
 
 ```
 codex-run.sh review   [-C DIR] [-m MODEL] [--effort X] [--uncommitted | --base BRANCH | --commit SHA]
-codex-run.sh ask      [-C DIR] [-m MODEL] [--effort X] [PROMPT | -]
-codex-run.sh delegate [-C DIR] [-m MODEL] [--effort X] [PROMPT | -]
-codex-run.sh resume   [-C DIR] [-m MODEL] [--effort X] (--last | SESSION_ID) [--mode read-only|workspace-write] [PROMPT | -]
+codex-run.sh ask      [-C DIR] [-m MODEL] [--effort X] [--recipe NAME] [PROMPT | -]
+codex-run.sh delegate [-C DIR] [-m MODEL] [--effort X] [--recipe fix] [PROMPT | -]
+codex-run.sh resume   [-C DIR] [-m MODEL] [--effort X] (--last | SESSION_ID) [--mode read-only|workspace-write] [--recipe NAME] [PROMPT | -]
 codex-run.sh status   [-C DIR] [--last | SESSION_ID] [--resets | --use-reset]
 ```
 
@@ -264,6 +267,24 @@ with its own prompt and schema. What differs, and why:
   with a warning; exit status stays Codex's.
 - **Not taken:** the background job registry, the stop-time review gate and the rescue subagent. Each adds
   Claude turns or context per use.
+
+## Recipes
+
+`--recipe NAME` (`ask`, `delegate`, `resume`) turns the prompt into a `<task>` block and appends
+`skills/codex/recipes/NAME.txt`; read-only runs also get `recipes/_read-only.txt` (writes fail, no network
+for shell commands, report "could not run (sandbox)"). Recipes: `review`, `diagnose`, `research` (read-only
+runs only) and `fix` (write runs only; ends with "Do not commit."). A recipe used with the wrong kind of run
+is a usage error, so a read-only recipe never tells a write run it cannot write, and `fix` never asks a
+read-only run to edit. The header shows ` recipe=NAME`.
+
+Idea taken from the OpenAI Codex plugin's prompting skill (XML blocks for output contracts, follow-through,
+verification, grounding and scope), written anew for this wrapper. The point is token cost on Claude's side:
+the plugin has Claude (or a subagent) compose these blocks per call; here they live in files the wrapper
+reads, SKILL.md names the four recipes in one paragraph, and the answer-shape and sandbox guidance Claude
+used to write by hand moved to `references/prompting.md`, read only when no recipe fits.
+
+The recipe text is read from the skill folder found from the script's own path before `cd DIR`, so a
+relative wrapper path works; challenge's schema uses the same root.
 
 ## Raw JSONL log
 

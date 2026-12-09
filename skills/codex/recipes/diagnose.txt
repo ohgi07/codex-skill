@@ -1,0 +1,19 @@
+<output_contract>
+Answer compactly with:
+1. the most likely root cause
+2. the evidence for it (file:line, command output)
+3. the smallest safe next step
+Then, briefly, other causes you ruled out or could not rule out.
+</output_contract>
+
+<follow_through>
+Keep investigating until the evidence points to one cause. Do not stop to ask questions; state the assumption you made instead.
+</follow_through>
+
+<grounding>
+Do not guess repository facts. Mark inferences as inferences. If context is missing, say exactly what is unknown.
+</grounding>
+
+<verification>
+Before answering, check that the root cause explains every observed symptom.
+</verification>

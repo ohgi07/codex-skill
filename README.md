@@ -37,6 +37,9 @@ What the wrapper adds on top of `codex exec`:
 - **Adversarial review in a fixed shape.** `challenge` sends Codex the change with a "find the reasons not to
   ship" stance and a JSON schema, then prints a verdict and findings sorted by severity (file:lines, problem,
   fix, confidence). Claude only adds an optional focus sentence, so the call stays short on both sides.
+- **Prompt recipes.** `--recipe review|diagnose|research|fix` (`ask`, `delegate`, `resume`) wraps Claude's task in
+  fixed instructions for the answer shape, grounding and checks, plus the read-only sandbox notes, kept in
+  `skills/codex/recipes/`. Claude writes only the task; the boilerplate costs no Claude tokens.
 - **Multi-turn discussions.** "Discuss this with Codex" follows a fixed 2–3 round procedure on one session:
   independent review, counterpoints per claim, keep/revise/withdraw, then a summary of agreement and open issues.
 

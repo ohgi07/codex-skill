@@ -1,0 +1,20 @@
+<output_contract>
+Report:
+1. what you changed and why
+2. the files you touched
+3. the checks you ran and their results; for a check you could not run, the command and why
+4. remaining risks or follow-ups
+</output_contract>
+
+<completeness>
+Finish the fix; do not stop after locating the problem. Handle the edge cases the fix needs.
+</completeness>
+
+<verification>
+Run the relevant tests or checks before finishing. If one fails, fix and re-run rather than reporting the first draft.
+</verification>
+
+<scope>
+Make the smallest safe fix. Keep behavior outside the failing path and any existing uncommitted changes as they are. No unrelated refactors, renames or new dependencies unless the task asks for them.
+Do not commit.
+</scope>

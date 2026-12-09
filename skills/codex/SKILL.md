@@ -20,6 +20,7 @@ Read a reference only when its situation comes up:
 | `${CLAUDE_SKILL_DIR}/references/consult.md` | the user wants a discussion with Codex over several turns ("의견 주고받아", "debate", "argue it out"), not a single answer |
 | `${CLAUDE_SKILL_DIR}/references/output.md` | you need the exact output layout, a warning or `error=` kind is unclear, or a run failed |
 | `${CLAUDE_SKILL_DIR}/references/status.md` | running `status`, `status --resets` or `status --use-reset` |
+| `${CLAUDE_SKILL_DIR}/references/prompting.md` | no `--recipe` fits the task |
 | `${CLAUDE_SKILL_DIR}/references/examples.md` | you want a worked call (design critique, review, challenge, delegate with `--verify`, follow-up) |
 
 ## Modes
@@ -35,7 +36,7 @@ Read a reference only when its situation comes up:
 | `status --resets` | live usage or rate-limit reset credits ("초기화권", "리셋 몇 개 남았어") | read-only API call | See `references/status.md`. |
 | `status --use-reset` | user explicitly asks to use a reset credit ("초기화권 써줘") | **spends a credit — irreversible** | Rule 10. |
 
-Shared options: `-C DIR` (project root), `-m MODEL`, `--effort low|medium|high|…` (passed through unvalidated to Codex's `model_reasoning_effort`), `--ignore-usage` (skip the usage guard, rule 11).
+Shared options: `-C DIR` (project root), `-m MODEL`, `--effort low|medium|high|…` (passed through unvalidated to Codex's `model_reasoning_effort`), `--ignore-usage` (skip the usage guard, rule 11), `--recipe NAME` (below).
 
 Write-mode option: `--verify CMD` (`delegate`, `resume --mode workspace-write`) — a shell command run in DIR right after a successful run, outside Codex's sandbox with your permissions, e.g. `--verify "npm test"`. Fails or exceeds `CODEX_RUN_VERIFY_TIMEOUT` seconds (default 600) → exit 4. When to use it: rule 4.
 
@@ -55,7 +56,7 @@ Write-mode option: `--verify CMD` (`delegate`, `resume --mode workspace-write`) 
 5. **Attribute Codex's answer as Codex's** (e.g. "Codex says: …") and keep your own assessment clearly separate. Spot-check its `file:line` citations before repeating them.
 6. **`resume` defaults to read-only.** Pass `--mode workspace-write` only when the follow-up is meant to edit files — including "now add a test" after a `delegate`. Keep the UUID from `session:` for follow-ups on a specific job (it is printed on failures too); `--last` moves to whatever session ran most recently in that directory.
 7. **Never** edit the wrapper to add `--dangerously-*` flags, and never call `codex` directly with them.
-8. **Codex never commits; Claude does, after review.** Every `delegate` / `resume --mode workspace-write` prompt ends with "Do not commit." Claude commits after reviewing the diff, following the user's and the project's commit conventions (including any rules on AI attribution). If HEAD moved during the run (compare with the value recorded in rule 4), inspect `git log <before>..HEAD`; only when every commit in that range is Codex's (made during the run, touching its task) undo them with `git reset --soft <before>` (changes stay staged), review, then commit yourself. Anything else in that range — ask the user.
+8. **Codex never commits; Claude does, after review.** Every `delegate` / `resume --mode workspace-write` prompt ends with "Do not commit." (`--recipe fix` adds it). Claude commits after reviewing the diff, following the user's and the project's commit conventions (including any rules on AI attribution). If HEAD moved during the run (compare with the value recorded in rule 4), inspect `git log <before>..HEAD`; only when every commit in that range is Codex's (made during the run, touching its task) undo them with `git reset --soft <before>` (changes stay staged), review, then commit yourself. Anything else in that range — ask the user.
 9. **Read-only modes run Codex in a real sandbox** (`ask`, `review`, `resume` without `--mode workspace-write`): writes are refused at the OS level, shell commands have **no network access** (`curl`, `pip install`, `git fetch` fail) — web search still works (`--search` on every call; the tool runs on OpenAI's side) — and `approval_policy=never` means Codex cannot ask for an escalation. On Windows the wrapper enables Codex's Windows sandbox backend per call (`unelevated`); `CODEX_RUN_WINDOWS_SANDBOX=elevated` selects the elevated backend if the user has set it up.
 10. **Reset credits are spent only on the user's explicit go-ahead.** Run `status --resets` first and show the user the live usage and credits (count, soonest expiry). Then run `status --use-reset` only after they confirm in chat for this specific reset; a vague "check my limits" or a high usage reading is never a reason to spend one on your own. Run it once: a re-run is a new attempt that can spend another credit. `nothingToReset` means no window was eligible; report it rather than retrying.
 11. **Usage guard.** `delegate`, `resume --mode workspace-write` and `--effort high|xhigh|max` runs exit 3 with `error=usage_guard` without starting when the last recorded usage is at or above `CODEX_RUN_USAGE_LIMIT` percent (default 80). Show the user the guard's message and ask whether to go ahead; only then re-run with `--ignore-usage`. The reading is Codex's last recorded one, not live; `status --resets` gives live numbers.
@@ -65,17 +66,16 @@ Write-mode option: `--verify CMD` (`delegate`, `resume --mode workspace-write`) 
 
 Codex gets only the prompt text and whatever it reads itself starting from `DIR` — nothing from this conversation, the user's decisions, or what Claude already checked is passed along. `resume` carries the earlier Codex turns, not what happened on Claude's side since. Use `--effort high` for design critique and free-form review; omit it (Codex's config default) for small, well-scoped delegations.
 
-A prompt has these parts, in this order:
+Write these parts, in this order:
 
 1. **Goal and done criterion** — what to explain or change, and the observable result that means done.
 2. **Context** — paths to read (not their contents), current vs. expected behavior, repro steps, error text. Keep three things apart: **decisions already made** (not up for debate) vs. **open questions**; **observed facts** (with how they were observed) vs. **Claude's hypotheses**; and the **limits of the evidence** (what was run, what was only reasoned about, what could not run).
 3. **Scope and constraints** — APIs/behavior to keep, whether new dependencies are allowed, "preserve existing uncommitted changes", and for write modes "Do not commit."
 4. **Verification** — which tests/commands to run; if it cannot run them, report the command and why.
-5. **Answer shape** — `ask`: findings ranked by importance, each with an ID and `file:line` evidence, assumptions and unverified points listed separately. `delegate`: files changed, what was done, test results, open problems. Name the answer language if not English.
+
+Name the answer language if not English. Then add `--recipe` (`ask`, `delegate`, `resume`): the wrapper wraps your text in `<task>` and appends the answer shape, grounding, checks and, on read-only runs, sandbox notes. Read-only: `review` (findings by severity, `file:line`), `diagnose` (root cause, evidence, next step), `research` (sourced facts, recommendation, trade-offs). Write: `fix` (smallest fix, checks, report, no commit). None fits: `references/prompting.md`.
 
 For `resume`, start with **what changed since Codex's last turn** (files edited, decisions taken, tests Claude ran and their results): the session history is not a snapshot of the current tree.
-
-For `ask` and read-only `resume` also say: put reports or patches in the final message, not in files (writes fail); a test or build that needs to write caches, snapshots or generated files is blocked by the sandbox — report that as "could not run (sandbox)", distinct from a test that ran and failed; Codex can use its web search tool, but commands that need network (installs, `curl`) fail in the sandbox. If a test result matters, run it yourself and pass Codex the exact command and output.
 
 ## Output
 

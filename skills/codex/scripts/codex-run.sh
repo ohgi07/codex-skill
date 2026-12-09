@@ -3,9 +3,9 @@
 #
 #   codex-run.sh review   [-C DIR] [-m MODEL] [--effort X] [--uncommitted | --base BRANCH | --commit SHA]
 #   codex-run.sh challenge [-C DIR] [-m MODEL] [--effort X] [--uncommitted | --base BRANCH | --commit SHA] [FOCUS | -]
-#   codex-run.sh ask      [-C DIR] [-m MODEL] [--effort X] [PROMPT | -]
-#   codex-run.sh delegate [-C DIR] [-m MODEL] [--effort X] [--verify CMD] [--ignore-usage] [PROMPT | -]
-#   codex-run.sh resume   [-C DIR] [-m MODEL] [--effort X] (--last | SESSION_ID) [--mode read-only|workspace-write] [--verify CMD] [PROMPT | -]
+#   codex-run.sh ask      [-C DIR] [-m MODEL] [--effort X] [--recipe NAME] [PROMPT | -]
+#   codex-run.sh delegate [-C DIR] [-m MODEL] [--effort X] [--recipe fix] [--verify CMD] [--ignore-usage] [PROMPT | -]
+#   codex-run.sh resume   [-C DIR] [-m MODEL] [--effort X] (--last | SESSION_ID) [--mode read-only|workspace-write] [--recipe NAME] [--verify CMD] [PROMPT | -]
 #   codex-run.sh status   [-C DIR] [--last | SESSION_ID] [--resets | --use-reset]
 #
 # Sandbox invariants enforced here, not assumed from Codex defaults (verified against Codex 0.154.0):
@@ -25,9 +25,9 @@ usage() {
   printf '%s\n' "Usage:
   codex-run.sh review   [-C DIR] [-m MODEL] [--effort X] [--uncommitted | --base BRANCH | --commit SHA]
   codex-run.sh challenge [-C DIR] [-m MODEL] [--effort X] [--uncommitted | --base BRANCH | --commit SHA] [FOCUS | -]
-  codex-run.sh ask      [-C DIR] [-m MODEL] [--effort X] [PROMPT | -]
-  codex-run.sh delegate [-C DIR] [-m MODEL] [--effort X] [--verify CMD] [--ignore-usage] [PROMPT | -]
-  codex-run.sh resume   [-C DIR] [-m MODEL] [--effort X] (--last | SESSION_ID) [--mode read-only|workspace-write] [--verify CMD] [PROMPT | -]
+  codex-run.sh ask      [-C DIR] [-m MODEL] [--effort X] [--recipe NAME] [PROMPT | -]
+  codex-run.sh delegate [-C DIR] [-m MODEL] [--effort X] [--recipe fix] [--verify CMD] [--ignore-usage] [PROMPT | -]
+  codex-run.sh resume   [-C DIR] [-m MODEL] [--effort X] (--last | SESSION_ID) [--mode read-only|workspace-write] [--recipe NAME] [--verify CMD] [PROMPT | -]
   codex-run.sh status   [-C DIR] [--last | SESSION_ID] [--resets | --use-reset]
 
 Modes:
@@ -56,6 +56,13 @@ Verification (delegate, resume --mode workspace-write): after the run a report l
 Usage guard: delegate, resume --mode workspace-write and --effort high|xhigh|max stop with exit status 3 before
   starting when the last recorded rate-limit reading is at or above CODEX_RUN_USAGE_LIMIT percent (default 80).
   --ignore-usage skips the check.
+
+Recipes (--recipe NAME; ask, delegate, resume): the prompt becomes the <task> block and the wrapper appends
+  fixed instructions from recipes/NAME.txt, plus the read-only sandbox notes for a read-only run.
+    review    findings by severity with IDs and file:line, second-order checks       (read-only runs)
+    diagnose  root cause, evidence, smallest next step; no guessing                  (read-only runs)
+    research  facts with sources, recommendation, trade-offs, open questions         (read-only runs)
+    fix       smallest safe fix, run checks, report changes/checks/risks, no commit  (write runs)
 
 Web search: on in every mode (codex --search); sandboxed shell commands still have no network.
 
@@ -107,7 +114,7 @@ looks_like_uuid() {
 }
 
 # parse_args "$@" -> sets MODE DIR MODEL EFFORT REVIEW_TARGET RESUME_LAST SESSION_ID RESUME_MODE PROMPT_ARG
-#                      LIVE USE_RESET
+#                      LIVE USE_RESET RECIPE
 parse_args() {
   MODE="${1-}"
   case "$MODE" in
@@ -122,7 +129,7 @@ parse_args() {
   RESUME_LAST=0; SESSION_ID=""; RESUME_MODE="read-only"
   LIVE=0; USE_RESET=0
   VERIFY_CMD=""; IGNORE_USAGE=0
-  PROMPT_ARG=""
+  PROMPT_ARG=""; RECIPE=""
   local -a pos=()
 
   while [ $# -gt 0 ]; do
@@ -154,6 +161,10 @@ parse_args() {
         case "$MODE" in delegate|resume) ;; *) die "--verify is only valid for delegate or resume --mode workspace-write" ;; esac
         { [ $# -ge 2 ] && [ -n "$2" ]; } || die "--verify needs a command"
         VERIFY_CMD="$2"; shift 2 ;;
+      --recipe)
+        case "$MODE" in ask|delegate|resume) ;; *) die "--recipe is only valid for ask, delegate or resume" ;; esac
+        { [ $# -ge 2 ] && case "$2" in -*) false;; esac; } || die "--recipe needs a name (review|diagnose|research|fix)"
+        RECIPE="$2"; shift 2 ;;
       --ignore-usage)
         [ "$MODE" != status ] || die "--ignore-usage is not valid for status"
         IGNORE_USAGE=1; shift ;;
@@ -209,6 +220,16 @@ parse_args() {
       fi
       ;;
   esac
+
+  if [ -n "$RECIPE" ]; then
+    case "$RECIPE" in
+      review|diagnose|research)
+        ! is_write_run || die "--recipe $RECIPE is for read-only runs; write runs take --recipe fix" ;;
+      fix)
+        is_write_run || die "--recipe fix needs a write run (delegate or resume --mode workspace-write)" ;;
+      *) die "unknown recipe: $RECIPE (expected review|diagnose|research|fix)" ;;
+    esac
+  fi
 }
 
 # set_platform_args -> sets PLATFORM_ARGS (array). On Windows (Git Bash reports msys or cygwin) Codex has
@@ -265,7 +286,7 @@ build_cmd() {
 
 print_header() {
   local cwd; cwd="$(pwd -W 2>/dev/null || pwd)"
-  echo "[codex $MODE] cwd=$cwd model=${MODEL:-default}"
+  echo "[codex $MODE] cwd=$cwd model=${MODEL:-default}${RECIPE:+ recipe=$RECIPE}"
 }
 
 # Prints the last 20 lines of codex's stderr plus any error events from the JSONL.
@@ -537,6 +558,23 @@ run_review() {
 # lines, so the caller reads a verdict and findings instead of free prose. Everything Codex needs is in the
 # prompt built here; Claude only adds an optional focus sentence.
 
+# ---------------------------------------------------------------- recipes
+# apply_recipe -> when RECIPE is set, wraps PROMPT in a <task> block and appends recipes/RECIPE.txt (answer
+# shape, grounding, verification) and, for a read-only run, recipes/_read-only.txt (sandbox notes). The
+# instructions live here, not in SKILL.md, so Claude writes only the task and pays no tokens for the rest.
+apply_recipe() {
+  [ -n "$RECIPE" ] || return 0
+  local dir="$SKILL_ROOT/recipes" body="$PROMPT" blocks
+  [ -f "$dir/$RECIPE.txt" ] || die "recipe file missing next to the wrapper: $dir/$RECIPE.txt"
+  while [[ $body == *$'\n' ]]; do body="${body%$'\n'}"; done
+  blocks="$(<"$dir/$RECIPE.txt")"
+  if ! is_write_run; then
+    [ -f "$dir/_read-only.txt" ] || die "recipe file missing next to the wrapper: $dir/_read-only.txt"
+    blocks+=$'\n\n'"$(<"$dir/_read-only.txt")"
+  fi
+  PROMPT="<task>"$'\n'"$body"$'\n'"</task>"$'\n\n'"${blocks//$'\r'/}"$'\n'
+}
+
 # challenge_git SUBCOMMAND ARGS... -> git with the user's color, external diff and path quoting settings
 # neutralised. The prompt shows the plain command (`git diff HEAD`) so Codex can re-run it.
 challenge_git() { git -c core.quotepath=off -c color.ui=never "$1" --no-ext-diff "${@:2}"; }
@@ -545,7 +583,7 @@ challenge_git() { git -c core.quotepath=off -c color.ui=never "$1" --no-ext-diff
 # when the target has no changes. Uses REVIEW_TARGET and FOCUS; runs in DIR.
 build_challenge_prompt() {
   git rev-parse --is-inside-work-tree >/dev/null 2>&1 || die "challenge needs a git work tree (got: $DIR)"
-  SCHEMA_FILE="$(cd "$(dirname "${BASH_SOURCE[0]}")/../schemas" 2>/dev/null && pwd)/challenge.schema.json"
+  SCHEMA_FILE="$SKILL_ROOT/schemas/challenge.schema.json"
   [ -f "$SCHEMA_FILE" ] || die "schema file missing next to the wrapper: $SCHEMA_FILE"
   local limit="${CODEX_RUN_INLINE_DIFF_BYTES:-60000}" ref="${REVIEW_TARGET[1]-}" diff stat untracked="" size change
   case "$limit" in ''|*[!0-9]*) die "CODEX_RUN_INLINE_DIFF_BYTES must be a number (got: $limit)" ;; esac
@@ -1067,10 +1105,11 @@ main() {
   command -v codex >/dev/null 2>&1 || { echo "codex-run: 'codex' not found on PATH (npm i -g @openai/codex)" >&2; error_kind codex_missing; exit 2; }
 
   [ -d "$DIR" ] || die "directory not found: $DIR"
+  SKILL_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
   case "$MODE" in
     review|status) ;;
     challenge) FOCUS="$PROMPT_ARG"; if [ "$FOCUS" = - ]; then FOCUS="$(cat)"; fi ;;
-    *) resolve_prompt "$PROMPT_ARG" ;;
+    *) resolve_prompt "$PROMPT_ARG"; apply_recipe ;;
   esac
   unset CDPATH
   cd -- "$DIR"

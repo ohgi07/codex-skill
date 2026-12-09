@@ -1,0 +1,3 @@
+<sandbox>
+You run in a read-only sandbox: file writes fail, and shell commands have no network (your web search tool still works). Put reports or patches in your final message, not in files. If a test or build cannot run because it needs to write files or reach the network, report it as "could not run (sandbox)", separate from a test that ran and failed.
+</sandbox>
